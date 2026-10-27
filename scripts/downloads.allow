@@ -1,0 +1,4 @@
+# Files that download, each verifying what it downloads (see scripts/check-downloads)
+docker/files/fetch   verifies each download against the sha256 that the caller passes
+scripts/main         checks out osxcross and cctools-port at a commit and fails unless HEAD is that commit
+scripts/release      fetches the refs of origin to check that the commit is pushed
