@@ -6,7 +6,8 @@
 # package it as .out/<build time>/osxcross-<osxcross commit>-<build time>: the
 # osxcross llvm flavor (compiler wrappers and tool links for clang, ld64.lld,
 # and the LLVM Darwin tools of the image), cctools lipo, compiler-rt for macOS,
-# the CMake toolchain files, and the macOS SDK. A JSON file next to the archives
+# the OpenMP runtime for macOS, the CMake toolchain files, and the macOS SDK. A
+# JSON file next to the archives
 # holds the metadata that scripts/release puts into the release manifest.
 #
 # Environment:
@@ -111,6 +112,53 @@ function fetch_compiler_rt() {
   tar -C "${dir}" --strip-components=1 -xJf "${archive}"
 }
 
+# Build the OpenMP runtime of LLVM for every architecture of the toolchain with
+# its clang wrappers, and install it as one universal static libomp.a with its
+# headers into <toolchain>/openmp, so that clang compiles -fopenmp programs for
+# macOS: -fopenmp -I<toolchain>/openmp/include -L<toolchain>/openmp/lib.
+function build_openmp() {
+  local llvm_src="${1}"
+  local target="${2}"
+  local osx_version_min="${3}"
+  local sdk="${4}"
+  local work_dir="${BUILD_DIR}/openmp"
+  local archives=()
+  local arch
+  rm -rf "${work_dir}"
+  for arch in arm64 x86_64; do
+    local triple="${arch}-apple-${target}"
+    local deployment_target="${osx_version_min}"
+    if [[ "${arch}" == arm64 ]] && [[ "$(printf '%s\n11.0\n' "${osx_version_min}" | sort -V | head -1)" != "11.0" ]]; then
+      deployment_target="11.0"
+    fi
+    cmake -S "${llvm_src}/runtimes" -B "${work_dir}/build-${arch}" \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_C_COMPILER="${INSTALL_DIR}/bin/${triple}-clang" \
+      -DCMAKE_CXX_COMPILER="${INSTALL_DIR}/bin/${triple}-clang++" \
+      -DCMAKE_AR="${INSTALL_DIR}/bin/${triple}-ar" \
+      -DCMAKE_RANLIB="${INSTALL_DIR}/bin/${triple}-ranlib" \
+      -DCMAKE_SYSTEM_NAME=Darwin \
+      -DCMAKE_SYSTEM_PROCESSOR="${arch}" \
+      -DCMAKE_OSX_SYSROOT="${sdk}" \
+      -DCMAKE_OSX_DEPLOYMENT_TARGET="${deployment_target}" \
+      -DCMAKE_INSTALL_PREFIX="${work_dir}/install-${arch}" \
+      -DLLVM_ENABLE_RUNTIMES=openmp \
+      -DLLVM_INCLUDE_TESTS=OFF \
+      -DLIBOMP_ENABLE_SHARED=OFF \
+      -DLIBOMP_OMPD_SUPPORT=OFF \
+      -DOPENMP_ENABLE_LIBOMPTARGET=OFF \
+      -DOPENMP_ENABLE_OMPT_TOOLS=OFF
+    cmake --build "${work_dir}/build-${arch}" --parallel "${JOBS}"
+    cmake --install "${work_dir}/build-${arch}"
+    archives+=("${work_dir}/install-${arch}/lib/libomp.a")
+  done
+  mkdir -p "${INSTALL_DIR}/openmp/lib" "${INSTALL_DIR}/openmp/include"
+  llvm-lipo -create "${archives[@]}" -output "${INSTALL_DIR}/openmp/lib/libomp.a"
+  cp -a "${work_dir}/install-arm64/include/." "${INSTALL_DIR}/openmp/include/"
+  install -D -m644 "${llvm_src}/openmp/LICENSE.TXT" "${INSTALL_DIR}/openmp/LICENSE.TXT"
+  rm -rf "${work_dir}"
+}
+
 function osxcross_conf() {
   local name="${1}"
   "${INSTALL_DIR}/bin/osxcross-conf" | sed -n "s/^export ${name}=\"\{0,1\}\([^\"]*\)\"\{0,1\}$/\1/p"
@@ -201,6 +249,9 @@ function main() {
   cp -a build/compiler-rt/compiler-rt/build/lib/darwin/. "${INSTALL_DIR}/compiler-rt/lib/darwin/"
   cp -a build/compiler-rt/compiler-rt/include/sanitizer "${INSTALL_DIR}/compiler-rt/include/"
   popd >/dev/null
+
+  build_openmp "${dev_dir}/compiler-rt" "$(osxcross_conf OSXCROSS_TARGET)" "${osx_version_min}" \
+    "$(osxcross_conf OSXCROSS_SDK)"
 
   "${THIS_DIR}/test-toolchain" "${INSTALL_DIR}"
 

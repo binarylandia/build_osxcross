@@ -9,6 +9,7 @@ Builds [osxcross](https://github.com/tpoechtrager/osxcross) toolchains that comp
 - The osxcross `llvm` flavor: compiler wrappers such as `x86_64-apple-darwin20.2-clang` and `arm64-apple-darwin20.2-clang++`, and tool links (`ld`, `ar`, `otool`, `lipo`, `install_name_tool`, `dsymutil`, ...) that run clang, `ld64.lld`, and the LLVM Darwin tools
 - cctools `lipo`, which the `llvm` flavor uses for compatibility
 - compiler-rt for macOS in `compiler-rt/`, in the layout of the clang resource folder
+- the OpenMP runtime of LLVM for macOS in `openmp/`: a static universal (x86_64 and arm64) `lib/libomp.a` and `include/omp.h`
 - the macOS SDK in `SDK/`, as osxcross installs it
 - CMake toolchain files
 
@@ -19,6 +20,7 @@ The wrappers do not contain clang. They run the clang, `ld64.lld`, and LLVM tool
 1. Install the build_llvm release that the release names and put its `bin` folder on `PATH`
 2. Unpack the archive, for example into `/opt/osxcross`, and put `/opt/osxcross/bin` on `PATH`
 3. Copy the contents of `compiler-rt/` into `$(clang -print-resource-dir)`, so clang links compiler-rt (for example for `__builtin_available`)
+4. For OpenMP, compile and link with `-fopenmp -I/opt/osxcross/openmp/include -L/opt/osxcross/openmp/lib`; programs link libomp statically
 
 The host programs run on x86_64 Linux with glibc 2.17 or newer and need no shared C++ runtime.
 
