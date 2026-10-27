@@ -23,8 +23,8 @@ DOCKER_BASE_IMAGE="debian:13.7-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25
 
 # The LLVM release that the toolchain runs, recorded in the metadata of each
 # archive. Consumers install the same release.
-LLVM_RELEASE="llvm-22.1.8-2026-10-18_08-49-56"
-LLVM_SHA256="33e95123609efdcbdb4627ea07e9b7dd75ab8ebf491cdfe5bf994e3f20a2c14d"
+LLVM_RELEASE="llvm-23.1.4-2026-10-27_17-07-15"
+LLVM_SHA256="f573259228dd5735461eb6e8dd466e535e23e0488848e1b89410dbbc85bddee9"
 
 # The commit that the build runs, recorded in the metadata of each archive.
 # scripts/release publishes only archives of a clean, pushed commit.
