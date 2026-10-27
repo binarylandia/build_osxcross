@@ -41,13 +41,13 @@ COPY --link "docker/files/fetch" "/"
 # The host programs of the toolchain (the osxcross wrapper and cctools lipo)
 # are built against the glibc 2.17 sysroot of this GCC and link libstdc++
 # statically, so they run on any Linux host with glibc 2.17 or newer.
-ARG HOST_GCC_RELEASE="gcc-14.4.0-2026-10-18_01-15-48"
-ARG HOST_GCC_SHA256="c626e1527cde422062b97b6556d47c2e99085cca8867a54f531e2b145a68d0a4"
+ARG HOST_GCC_RELEASE="gcc-15.3.0_16.2.0-2026-10-18_08-33-54"
+ARG HOST_GCC_ARCHIVE="gcc-16.2.0-x86_64-unknown-linux-gnu-2026-10-18_08-33-54.tar.xz"
+ARG HOST_GCC_SHA256="db20b5651bc60966e834be43ada16ef361afbc8686025f8d3def5404ccac9ea3"
 ENV HOST_GCC_TRIPLET="x86_64-unknown-linux-gnu"
 ENV HOST_GCC_DIR="/opt/gcc"
 RUN set -euxo pipefail >/dev/null \
-&& name="${HOST_GCC_RELEASE/gcc-14.4.0-/gcc-14.4.0-${HOST_GCC_TRIPLET}-}" \
-&& /fetch "https://github.com/binarylandia/build_crosstool-ng/releases/download/${HOST_GCC_RELEASE}/${name}.tar.xz" "${HOST_GCC_SHA256}" /tmp/gcc.tar.xz \
+&& /fetch "https://github.com/binarylandia/build_crosstool-ng/releases/download/${HOST_GCC_RELEASE}/${HOST_GCC_ARCHIVE}" "${HOST_GCC_SHA256}" /tmp/gcc.tar.xz \
 && mkdir -p "${HOST_GCC_DIR}" \
 && tar -C "${HOST_GCC_DIR}" -xJf /tmp/gcc.tar.xz \
 && rm /tmp/gcc.tar.xz \
