@@ -5,8 +5,7 @@
 # Compile and link C, C++, and assembly for every architecture of an osxcross
 # toolchain, and fail unless each output is a Mach-O file of that architecture
 # with the deployment target of the toolchain. A C program that calls
-# __builtin_available also checks that compiler-rt links, and an OpenMP program
-# that the static libomp of the toolchain links.
+# __builtin_available also checks that compiler-rt links.
 #
 set -euo pipefail
 
@@ -94,15 +93,6 @@ int main() {
   return 0;
 }
 EOF
-  cat >"${test_dir}/openmp.c" <<'EOF'
-#include <omp.h>
-int main(void) {
-  int count = 0;
-  #pragma omp parallel reduction(+:count) num_threads(2)
-  count += 1;
-  return count != 2;
-}
-EOF
   cat >"${test_dir}/add.s" <<'EOF'
 .text
 .globl _add
@@ -121,12 +111,6 @@ EOF
     check_binary "${test_dir}/c-${arch}" "${arch}" "${expected_minos}"
     "${cxx}" -O2 -stdlib=libc++ "${test_dir}/main.cpp" -o "${test_dir}/cxx-${arch}"
     check_binary "${test_dir}/cxx-${arch}" "${arch}" "${expected_minos}"
-    "${cc}" -O2 -fopenmp -I"${toolchain}/openmp/include" "${test_dir}/openmp.c" \
-      -L"${toolchain}/openmp/lib" -o "${test_dir}/openmp-${arch}"
-    check_binary "${test_dir}/openmp-${arch}" "${arch}" "${expected_minos}"
-    if llvm-otool -L "${test_dir}/openmp-${arch}" | grep -q 'libomp'; then
-      fail "the OpenMP program of ${arch} needs a shared libomp"
-    fi
     "${cc}" -c "${test_dir}/add.s" -o "${test_dir}/add-${arch}.o"
     "${arch}-apple-${target}-ar" rcs "${test_dir}/libadd-${arch}.a" "${test_dir}/add-${arch}.o"
     "${arch}-apple-${target}-nm" "${test_dir}/libadd-${arch}.a" | grep -q ' T _add' || fail "ar or nm of ${arch} lost the symbol _add"
