@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-ARG DOCKER_BASE_IMAGE="debian:12.14-slim@sha256:60eac759739651111db372c07be67863818726f754804b8707c90979bda511df"
+ARG DOCKER_BASE_IMAGE="debian:13.7-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad"
 FROM $DOCKER_BASE_IMAGE
 
 ARG DOCKER_BASE_IMAGE
@@ -32,6 +32,9 @@ RUN set -euxo pipefail >/dev/null \
 && rm -rf /var/lib/apt/lists/* \
 && apt-get clean autoclean >/dev/null \
 && apt-get autoremove --yes >/dev/null
+
+COPY --link "docker/files/distrust-compromised-roots" "/"
+RUN /distrust-compromised-roots
 
 COPY --link "docker/files/fetch" "/"
 
