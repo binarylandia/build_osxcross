@@ -30,4 +30,4 @@ The host programs run on x86_64 Linux with glibc 2.17 or newer and need no share
 2. `./build` builds the builder image and runs `scripts/main`, which writes the archives and their metadata into `.out/<build time>/`
 3. `scripts/release <build time>` publishes them as a release
 
-Every source is pinned: osxcross and cctools-port by commit, LLVM and the host GCC by release and sha256, the compiler-rt source by sha256 (`scripts/sources.sha256`), and the base image by digest.
+Every source is pinned: osxcross and cctools-port by commit, LLVM and the host GCC by release and sha256, the LLVM source of compiler-rt and libomp by sha256 (`scripts/sources.sha256`), and the base image (Debian 13) by digest. The image trusts neither emSign ECC Root CA - G3 nor AAA Certificate Services, the roots above the eMudhra intermediate CAs whose private keys became public in October 2026 (`docker/files/distrust-compromised-roots`).
