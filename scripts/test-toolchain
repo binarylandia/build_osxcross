@@ -7,6 +7,12 @@
 # with the deployment target of the toolchain. A C program that calls
 # __builtin_available also checks that compiler-rt links.
 #
+# Apple's linker ld64 (bin/osxcross-cctools-ld64) links the C program against
+# the .tbd stubs of the SDK, and links two C++ objects, one of them from an
+# archive, into one relocatable object with an exported-symbols list, in which
+# every other symbol must be local: a program that defines the same internal
+# function then links with it.
+#
 set -euo pipefail
 
 function fail() {
@@ -37,8 +43,14 @@ function check_binary() {
   [[ "${actual_minos}" == "${expected_minos}" ]] || fail "${file} targets macOS ${actual_minos}, not ${expected_minos}"
 }
 
-# Fail unless every Linux program of the toolchain runs with glibc 2.17 and
-# needs no shared C++ or GCC runtime.
+# Print the value of a variable of osxcross-conf.
+function conf() {
+  osxcross-conf | sed -n "s/^export ${1}=\"\{0,1\}\([^\"]*\)\"\{0,1\}$/\1/p"
+}
+
+# Fail unless every Linux program and library of the toolchain runs with glibc
+# 2.17, needs no shared C++ or GCC runtime, and finds its libraries only
+# relative to its own folder ($ORIGIN), so the toolchain runs from any folder.
 function check_host_programs() {
   local toolchain="${1}"
   local file
@@ -47,12 +59,50 @@ function check_host_programs() {
     if llvm-readelf --dynamic "${file}" | grep -E '\(NEEDED\).*\[(libstdc\+\+|libgcc_s|libc\+\+)'; then
       fail "${file} needs a shared C++ or GCC runtime"
     fi
+    local search_paths
+    search_paths="$(llvm-readelf --dynamic "${file}" | sed -n 's/.*(\(RUNPATH\|RPATH\)).*\[\(.*\)\]$/\2/p' | tr ':' '\n')"
+    # shellcheck disable=SC2016 # $ORIGIN is for the dynamic loader
+    if grep -vE '^\$ORIGIN(/|$)' <<<"${search_paths}" | grep -q .; then
+      fail "${file} searches libraries outside of the toolchain: ${search_paths//$'\n'/:}"
+    fi
     local newest
     newest="$(llvm-readelf --version-info "${file}" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/^GLIBC_//' | sort -V | tail -1)"
     if [[ -n "${newest}" && "$(printf '%s\n2.17\n' "${newest}" | sort -V | tail -1)" != "2.17" ]]; then
       fail "${file} needs glibc ${newest}, newer than 2.17"
     fi
-  done < <(find "${toolchain}/bin" -type f -print0)
+  done < <(find "${toolchain}/bin" "${toolchain}/lib" -type f -print0)
+}
+
+# Link with ld64 for one architecture, as the header of this script describes.
+#   test_ld64 <toolchain> <test dir> <arch> <Darwin target> <deployment target>
+function test_ld64() {
+  local toolchain="${1}"
+  local dir="${2}"
+  local arch="${3}"
+  local target="${4}"
+  local minos="${5}"
+  local ld64="osxcross-cctools-ld64"
+  local cxx="${arch}-apple-${target}-clang++"
+
+  "${arch}-apple-${target}-clang" -O2 -c "${dir}/main.c" -o "${dir}/ld64-main-${arch}.o"
+  "${ld64}" -arch "${arch}" -platform_version macos "${minos}" "$(conf OSXCROSS_SDK_VERSION)" \
+    -syslibroot "$(conf OSXCROSS_SDK)" \
+    "${dir}/ld64-main-${arch}.o" "${toolchain}/compiler-rt/lib/darwin/libclang_rt.osx.a" -lSystem \
+    -o "${dir}/ld64-c-${arch}"
+  check_binary "${dir}/ld64-c-${arch}" "${arch}" "${minos}"
+
+  "${cxx}" -O2 -c "${dir}/api.cpp" -o "${dir}/api-${arch}.o"
+  "${cxx}" -O2 -c "${dir}/helper.cpp" -o "${dir}/helper-${arch}.o"
+  "${arch}-apple-${target}-ar" rcs "${dir}/libhelper-${arch}.a" "${dir}/helper-${arch}.o"
+  "${ld64}" -r -arch "${arch}" -syslibroot "$(conf OSXCROSS_SDK)" -exported_symbols_list "${dir}/exports.txt" \
+    "${dir}/api-${arch}.o" "${dir}/libhelper-${arch}.a" -o "${dir}/lib-${arch}.o"
+  local globals
+  globals="$(llvm-nm --defined-only --extern-only --just-symbol-name "${dir}/lib-${arch}.o" | xargs)"
+  [[ "${globals}" == "_tt_api" ]] || fail "ld64 -r of ${arch} keeps the global symbols '${globals}', not only _tt_api"
+  llvm-nm --defined-only "${dir}/lib-${arch}.o" | grep -q ' t __Z6helperi$' ||
+    fail "ld64 -r of ${arch} did not take helper(int) from the archive as a local symbol"
+  "${cxx}" -O2 -stdlib=libc++ "${dir}/program.cpp" "${dir}/lib-${arch}.o" -o "${dir}/ld64-cxx-${arch}"
+  check_binary "${dir}/ld64-cxx-${arch}" "${arch}" "${minos}"
 }
 
 main() {
@@ -60,11 +110,11 @@ main() {
   check_host_programs "${toolchain}"
   export PATH="${toolchain}/bin:${PATH}"
   local target
-  target="$(osxcross-conf | sed -n 's/^export OSXCROSS_TARGET="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p')"
+  target="$(conf OSXCROSS_TARGET)"
   local version_min
-  version_min="$(osxcross-conf | sed -n 's/^export OSXCROSS_OSX_VERSION_MIN="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p')"
+  version_min="$(conf OSXCROSS_OSX_VERSION_MIN)"
   local archs
-  archs="$(osxcross-conf | sed -n 's/^export OSXCROSS_SUPPORTED_ARCHS="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p')"
+  archs="$(conf OSXCROSS_SUPPORTED_ARCHS)"
   [[ -n "${target}" && -n "${version_min}" && -n "${archs}" ]] || fail "osxcross-conf does not name the target, deployment target, and architectures"
 
   test_dir="$(mktemp -d)"
@@ -98,6 +148,35 @@ EOF
 .globl _add
 _add:
 EOF
+  cat >"${test_dir}/api.cpp" <<'EOF'
+#include <stdexcept>
+int helper(int n);
+extern "C" int tt_api(int n) {
+  try {
+    return helper(n);
+  } catch (const std::exception &) {
+    return -1;
+  }
+}
+EOF
+  cat >"${test_dir}/helper.cpp" <<'EOF'
+#include <numeric>
+#include <stdexcept>
+#include <vector>
+int helper(int n) {
+  std::vector<int> v(n, 1);
+  if (v.empty()) {
+    throw std::invalid_argument("empty");
+  }
+  return std::accumulate(v.begin(), v.end(), 0);
+}
+EOF
+  cat >"${test_dir}/program.cpp" <<'EOF'
+extern "C" int tt_api(int n);
+int helper(int n) { return -n; }
+int main() { return tt_api(3) == 3 && helper(3) == -3 ? 0 : 1; }
+EOF
+  printf '_tt_api\n' >"${test_dir}/exports.txt"
 
   local arch
   for arch in ${archs}; do
@@ -114,6 +193,7 @@ EOF
     "${cc}" -c "${test_dir}/add.s" -o "${test_dir}/add-${arch}.o"
     "${arch}-apple-${target}-ar" rcs "${test_dir}/libadd-${arch}.a" "${test_dir}/add-${arch}.o"
     "${arch}-apple-${target}-nm" "${test_dir}/libadd-${arch}.a" | grep -q ' T _add' || fail "ar or nm of ${arch} lost the symbol _add"
+    test_ld64 "${toolchain}" "${test_dir}" "${arch}" "${target}" "${expected_minos}"
     printf 'ok %s-apple-%s, macOS %s\n' "${arch}" "${target}" "${expected_minos}"
   done
 }

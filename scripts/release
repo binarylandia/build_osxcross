@@ -90,6 +90,7 @@ function write_notes() {
       "| --- | --- | --- | --- | --- |",
       (.toolchains[] | "| `\(.darwin_target)` | \(.archs | join(", ")) | \(.deployment_target) (arm64: 11.0 or later) | \(.sdk_version) | \(.llvm) (`\(.llvm_release)`) |"),
       "\nThe wrappers run the clang, ld64.lld, and LLVM tools of the named build_llvm release. Install that release and put its `bin` folder on `PATH`; copy the contents of `compiler-rt/` of this archive into `$(clang -print-resource-dir)` to link compiler-rt.",
+      "\n`bin/osxcross-cctools-ld64` is Apple'"'"'s linker ld64 (cctools-port \(.toolchains[0].cctools_ld64[0:12])) for relocatable links (`-r`), which ld64.lld does not implement.",
       "\n`SHA256SUMS` lists the checksums of the archives, and `manifest.json` the metadata of every toolchain."
     ' "${manifest}"
   } >"${notes}"

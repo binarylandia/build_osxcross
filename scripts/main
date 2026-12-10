@@ -5,9 +5,10 @@
 # Build the macOS cross toolchain inside the builder container (./build) and
 # package it as .out/<build time>/osxcross-<osxcross commit>-<build time>: the
 # osxcross llvm flavor (compiler wrappers and tool links for clang, ld64.lld,
-# and the LLVM Darwin tools of the image), cctools lipo, compiler-rt for macOS,
-# the CMake toolchain files, and the macOS SDK. A JSON file next to the archives
-# holds the metadata that scripts/release puts into the release manifest.
+# and the LLVM Darwin tools of the image), cctools lipo, Apple's linker ld64
+# for relocatable links, compiler-rt for macOS, the CMake toolchain files, and
+# the macOS SDK. A JSON file next to the archives holds the metadata that
+# scripts/release puts into the release manifest.
 #
 # Environment:
 #   MACOS_SDK_PATH    SDK tarball made by tools/gen_sdk_package.sh of osxcross
@@ -25,6 +26,17 @@ OSXCROSS_COMMIT="27d21e4977c9751d01199c7a226a6faf494c3dd9"
 # cctools-port branch lipo-1010.6, which the llvm flavor builds for lipo
 CCTOOLS_URL="https://github.com/tpoechtrager/cctools-port"
 CCTOOLS_COMMIT="b64c1f9d649adbc9e4dfbec22731de869458e6b9"
+# Apple's linker ld64 for relocatable links (-r), which ld64.lld does not
+# implement, with its libraries, in the versions of the latest flavor of
+# osxcross: cctools-port branch 1030.6.3-ld64-956.6, the TAPI library (branch
+# 1300.6.5) that reads the .tbd stubs of the SDK, and the dispatch library
+# (branch main) that ld64 runs its threads with
+LD64_COMMIT="3e694ee7393af2a4ce8bd6e7dae28fe37450aa87"
+LIBTAPI_URL="https://github.com/tpoechtrager/apple-libtapi"
+LIBTAPI_COMMIT="56030b1bc87b64979d29418b1d3ba44a577e9e4c"
+LIBTAPI_VERSION="1300.6.5"
+LIBDISPATCH_URL="https://github.com/tpoechtrager/apple-libdispatch"
+LIBDISPATCH_COMMIT="75d416fbffb9ef05e94559d193917ffb007c6f0d"
 
 export NICE="nice -19 ionice -c2 -n5"
 export JOBS="${JOBS:-$(($(nproc --all) + 2))}"
@@ -111,6 +123,128 @@ function fetch_compiler_rt() {
   tar -C "${dir}" --strip-components=1 -xJf "${archive}"
 }
 
+# Print the compile flags of HOST_CFLAGS: the -fuse-ld=lld goes only into the
+# links, because a project that compiles with -Werror rejects a link flag in a
+# compile.
+function host_compile_flags() {
+  printf '%s\n' "${HOST_CFLAGS//-fuse-ld=lld/}"
+}
+
+# Configure a CMake project in a new build folder for the Linux host, with the
+# compilers and flags of the image.
+#   cmake_configure <source dir> <build dir> <extra compile flags> <cmake option>...
+function cmake_configure() {
+  local src_dir="${1}"
+  local build_dir="${2}"
+  local extra_flags="${3}"
+  shift 3
+  local cflags
+  cflags="$(host_compile_flags)"
+  rm -rf "${build_dir}"
+  cmake -S "${src_dir}" -B "${build_dir}" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_COMPILER=clang \
+    -DCMAKE_CXX_COMPILER=clang++ \
+    -DCMAKE_C_FLAGS="${cflags} ${extra_flags}" \
+    -DCMAKE_CXX_FLAGS="${cflags} ${extra_flags}" \
+    -DCMAKE_EXE_LINKER_FLAGS="${HOST_LDFLAGS:?} -fuse-ld=lld" \
+    -DCMAKE_SHARED_LINKER_FLAGS="${HOST_LDFLAGS:?} -fuse-ld=lld" \
+    -DCMAKE_INSTALL_LIBDIR=lib \
+    "$@"
+}
+
+# Write into a folder copies of the headers of the glibc of the image that name
+# a parameter __block, which is the keyword of the blocks extension (-fblocks)
+# with which libdispatch and ld64 compile, with the parameter renamed as glibc
+# 2.19 and later name it. Before the glibc headers on the include path, the
+# copies let glibc 2.17 compile with -fblocks.
+#   write_blocks_headers <folder>
+function write_blocks_headers() {
+  local dir="${1}"
+  local include_dir="${SYSROOT:?}/usr/include"
+  rm -rf "${dir}"
+  mkdir -p "${dir}"
+  local list
+  list="$(grep -rlw -e '__block' "${include_dir}")" || (($? == 1)) || return
+  local headers=()
+  [[ -z "${list}" ]] || mapfile -t headers <<<"${list}"
+  local header
+  for header in "${headers[@]}"; do
+    local name="${header#"${include_dir}/"}"
+    mkdir -p "${dir}/$(dirname "${name}")"
+    sed 's/\b__block\b/__glibc_block/g' "${header}" >"${dir}/${name}"
+  done
+}
+
+# Build Apple's linker ld64 of cctools-port into the toolchain as
+# bin/osxcross-cctools-ld64, next to lib/libtapi.so, which ld64 finds relative
+# to its own folder wherever the toolchain is unpacked. The wrappers keep
+# linking with ld64.lld; ld64 adds the relocatable link (-r) with
+# -exported_symbols_list, which ld64.lld does not implement. ld64 reads no
+# bitcode: the LLVM release has no complete headers of libLTO (llvm-c/lto.h
+# without llvm-c/Visibility.h).
+function build_ld64() {
+  local work_dir="${1}"
+  local prefix="${work_dir}/prefix"
+  rm -rf "${prefix}"
+  fetch_commit "${LIBDISPATCH_URL}" "${LIBDISPATCH_COMMIT}" "${work_dir}/apple-libdispatch"
+  fetch_commit "${LIBTAPI_URL}" "${LIBTAPI_COMMIT}" "${work_dir}/apple-libtapi"
+  fetch_commit "${CCTOOLS_URL}" "${LD64_COMMIT}" "${work_dir}/cctools-port"
+  local blocks_headers="${work_dir}/blocks-headers"
+  write_blocks_headers "${blocks_headers}"
+
+  # The dispatch library and its blocks runtime, static, so that ld64 needs
+  # no more shared libraries than libtapi.
+  local dispatch_dir="${work_dir}/apple-libdispatch"
+  cmake_configure "${dispatch_dir}" "${dispatch_dir}/build" "-isystem ${blocks_headers}" \
+    -DCMAKE_INSTALL_PREFIX="${prefix}" \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DBUILD_SHARED_LIBS=OFF \
+    -DBUILD_TESTING=OFF
+  ${NICE} cmake --build "${dispatch_dir}/build" --parallel "${JOBS}"
+  cmake --install "${dispatch_dir}/build"
+
+  # libtapi as its build.sh builds it: clangBasic first, whose generated
+  # headers libtapi includes without a build dependency on them.
+  local tapi_dir="${work_dir}/apple-libtapi"
+  cmake_configure "${tapi_dir}/src/llvm" "${tapi_dir}/build" \
+    "-I${tapi_dir}/src/llvm/projects/clang/include -I${tapi_dir}/build/projects/clang/include" \
+    -DCMAKE_INSTALL_PREFIX="${prefix}" \
+    -DLLVM_INCLUDE_TESTS=OFF \
+    -DLLVM_ENABLE_PROJECTS="tapi;clang" \
+    -DTAPI_REPOSITORY_STRING="${LIBTAPI_VERSION}" \
+    -DTAPI_FULL_VERSION="${LIBTAPI_VERSION}"
+  ${NICE} cmake --build "${tapi_dir}/build" --parallel "${JOBS}" --target clangBasic
+  ${NICE} cmake --build "${tapi_dir}/build" --parallel "${JOBS}" --target libtapi
+  cmake --build "${tapi_dir}/build" --target install-libtapi install-tapi-headers
+
+  # The library paths go in by flags, not by --with-libtapi and its siblings,
+  # which would also write the build folder into the search path of ld64.
+  # The response file keeps $ORIGIN away from the shell and make. The static
+  # libdispatch needs the threads and the semaphores of libpthread.
+  local rpath_file="${work_dir}/rpath.rsp"
+  # shellcheck disable=SC2016 # $ORIGIN is for the dynamic loader
+  printf '%s\n' '-rpath=$ORIGIN/../lib' >"${rpath_file}"
+  pushd "${work_dir}/cctools-port/cctools" >/dev/null
+  CC="clang $(host_compile_flags)" \
+  CXX="clang++ $(host_compile_flags)" \
+  CPPFLAGS="-isystem ${blocks_headers} -isystem ${prefix}/include" \
+  LDFLAGS="${HOST_LDFLAGS:?} -fuse-ld=lld -L${prefix}/lib -Wl,@${rpath_file}" \
+  LIBS="-lpthread -ldl" \
+    ./configure --enable-tapi-support --disable-lto-support
+  ${NICE} make -j"${JOBS}"
+  popd >/dev/null
+
+  local ld="${work_dir}/cctools-port/cctools/ld64/src/ld/ld"
+  if ! llvm-readelf --needed-libs "${ld}" | grep -qE '^\s*libtapi\.so'; then
+    printf 'ERROR: %s does not load libtapi; configure disabled the TAPI support\n' "${ld}" >&2
+    return 1
+  fi
+  mkdir -p "${INSTALL_DIR}/bin" "${INSTALL_DIR}/lib"
+  cp "${ld}" "${INSTALL_DIR}/bin/osxcross-cctools-ld64"
+  cp -a "${prefix}/lib"/libtapi.so* "${INSTALL_DIR}/lib/"
+}
+
 function osxcross_conf() {
   local name="${1}"
   "${INSTALL_DIR}/bin/osxcross-conf" | sed -n "s/^export ${name}=\"\{0,1\}\([^\"]*\)\"\{0,1\}$/\1/p"
@@ -125,6 +259,9 @@ function write_metadata() {
     --arg osxcross "${OSXCROSS_COMMIT}" \
     --arg flavor "llvm" \
     --arg cctools_lipo "${CCTOOLS_COMMIT}" \
+    --arg cctools_ld64 "${LD64_COMMIT}" \
+    --arg libtapi "${LIBTAPI_COMMIT}" \
+    --arg libdispatch "${LIBDISPATCH_COMMIT}" \
     --arg llvm "${llvm_version}" \
     --arg llvm_release "${LLVM_RELEASE:?}" \
     --arg sdk_version "$(osxcross_conf OSXCROSS_SDK_VERSION)" \
@@ -137,6 +274,7 @@ function write_metadata() {
     --argjson build_dirty "${BUILD_DIRTY:?}" \
     --arg build_time "${build_time}" \
     '{name: $name, osxcross: $osxcross, flavor: $flavor, cctools_lipo: $cctools_lipo,
+      cctools_ld64: $cctools_ld64, libtapi: $libtapi, libdispatch: $libdispatch,
       llvm: $llvm, llvm_release: $llvm_release, sdk_version: $sdk_version, sdk_sha256: $sdk_sha256,
       darwin_target: $darwin_target, deployment_target: $deployment_target, archs: ($archs | split(" ")),
       base_image: $base_image, build_commit: $build_commit, build_dirty: $build_dirty, build_time: $build_time,
@@ -201,6 +339,8 @@ function main() {
   cp -a build/compiler-rt/compiler-rt/build/lib/darwin/. "${INSTALL_DIR}/compiler-rt/lib/darwin/"
   cp -a build/compiler-rt/compiler-rt/include/sanitizer "${INSTALL_DIR}/compiler-rt/include/"
   popd >/dev/null
+
+  build_ld64 "${BUILD_DIR}/ld64"
 
   "${THIS_DIR}/test-toolchain" "${INSTALL_DIR}"
 
