@@ -73,6 +73,19 @@ function check_host_programs() {
   done < <(find "${toolchain}/bin" "${toolchain}/lib" -type f -print0)
 }
 
+# Fail unless every symbolic link of the toolchain resolves inside it, so the
+# toolchain runs from any folder and installers that reject links out of an
+# archive, such as mise, accept it.
+function check_links() {
+  local toolchain
+  toolchain="$(realpath "${1}")"
+  local link target
+  while IFS= read -r -d '' link; do
+    target="$(realpath -m "${link}")"
+    [[ "${target}" == "${toolchain}/"* ]] || fail "${link} points outside of the toolchain: $(readlink "${link}")"
+  done < <(find "${toolchain}" -type l -print0)
+}
+
 # Link with ld64 for one architecture, as the header of this script describes.
 #   test_ld64 <toolchain> <test dir> <arch> <Darwin target> <deployment target>
 function test_ld64() {
@@ -108,6 +121,7 @@ function test_ld64() {
 main() {
   local toolchain="${1:?toolchain folder}"
   check_host_programs "${toolchain}"
+  check_links "${toolchain}"
   export PATH="${toolchain}/bin:${PATH}"
   local target
   target="$(conf OSXCROSS_TARGET)"
@@ -193,6 +207,7 @@ EOF
     "${cc}" -c "${test_dir}/add.s" -o "${test_dir}/add-${arch}.o"
     "${arch}-apple-${target}-ar" rcs "${test_dir}/libadd-${arch}.a" "${test_dir}/add-${arch}.o"
     "${arch}-apple-${target}-nm" "${test_dir}/libadd-${arch}.a" | grep -q ' T _add' || fail "ar or nm of ${arch} lost the symbol _add"
+    "${arch}-apple-${target}-dsymutil" --version >/dev/null || fail "${arch}-apple-${target}-dsymutil does not run"
     test_ld64 "${toolchain}" "${test_dir}" "${arch}" "${target}" "${expected_minos}"
     printf 'ok %s-apple-%s, macOS %s\n' "${arch}" "${target}" "${expected_minos}"
   done

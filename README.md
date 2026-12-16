@@ -21,7 +21,7 @@ The wrappers do not contain clang. They run the clang, `ld64.lld`, and LLVM tool
 2. Unpack the archive, for example into `/opt/osxcross`, and put `/opt/osxcross/bin` on `PATH`
 3. Copy the contents of `compiler-rt/` into `$(clang -print-resource-dir)`, so clang links compiler-rt (for example for `__builtin_available`)
 
-The host programs run on x86_64 Linux with glibc 2.17 or newer and need no shared C++ runtime.
+The host programs run on x86_64 Linux with glibc 2.17 or newer and need no shared C++ runtime. Every link of the archive points inside it, so the toolchain runs from any folder, and installers that reject links out of an archive, such as mise, accept it.
 
 ## Build
 

@@ -245,6 +245,24 @@ function build_ld64() {
   cp -a "${prefix}/lib"/libtapi.so* "${INSTALL_DIR}/lib/"
 }
 
+# osxcross links <triple>-dsymutil to the absolute path of the dsymutil of the
+# build image (/opt/llvm/bin/dsymutil), which leaves the toolchain folder: the
+# link works only where LLVM is at that path, and installers that keep the links
+# of an archive inside its folder, such as mise, reject the archive. The links
+# point to a script that runs the dsymutil on PATH instead, as the wrappers run
+# clang and ld64.lld.
+function relink_dsymutil() {
+  local bin_dir="${INSTALL_DIR}/bin"
+  # shellcheck disable=SC2016 # $@ is for the script
+  printf '#!/bin/sh\nexec dsymutil "$@"\n' >"${bin_dir}/osxcross-dsymutil"
+  chmod 755 "${bin_dir}/osxcross-dsymutil"
+  local link
+  for link in "${bin_dir}"/*-dsymutil; do
+    [[ -L "${link}" ]] || continue
+    ln -sfn osxcross-dsymutil "${link}"
+  done
+}
+
 function osxcross_conf() {
   local name="${1}"
   "${INSTALL_DIR}/bin/osxcross-conf" | sed -n "s/^export ${name}=\"\{0,1\}\([^\"]*\)\"\{0,1\}$/\1/p"
@@ -327,6 +345,7 @@ function main() {
     export LDFLAGS="${HOST_LDFLAGS:?}"
     ${NICE} ./build.sh
   )
+  relink_dsymutil
   (
     export TP_OSXCROSS_DEV="${dev_dir}"
     export PATH="${INSTALL_DIR}/bin:${PATH}"
